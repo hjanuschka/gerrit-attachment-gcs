@@ -4,14 +4,12 @@
 package com.github.hjanuschka.gerrit.attachments.gcs;
 
 import com.google.auth.oauth2.GoogleCredentials;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonParser;
 import com.google.gerrit.entities.Change;
 import com.google.gerrit.entities.Project;
-import com.google.gerrit.extensions.restapi.BadRequestException;
 import com.google.gerrit.extensions.restapi.ResourceNotFoundException;
 import com.google.gerrit.server.change.AttachmentStorage;
 import com.google.gerrit.server.config.PluginConfigFactory;
+import com.google.gson.JsonParser;
 import com.google.inject.Inject;
 import java.io.IOException;
 import java.net.URI;
@@ -20,9 +18,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 
 public class GcsStorage implements AttachmentStorage {
   private final HttpClient http = HttpClient.newHttpClient();
@@ -38,12 +33,28 @@ public class GcsStorage implements AttachmentStorage {
       throw new IllegalArgumentException("plugin.attachment-gcs.bucket is required");
     }
     String endpoint = config.getString("endpoint");
-    base = (endpoint == null ? "https://storage.googleapis.com" : endpoint)
-        + "/storage/v1/b/" + bucket + "/o";
-    credentials = endpoint == null
-        ? GoogleCredentials.getApplicationDefault()
-            .createScoped("https://www.googleapis.com/auth/devstorage.read_write")
-        : null;
+    if (endpoint != null) {
+      var host = URI.create(endpoint).getHost();
+      if (!"localhost".equals(host) && !"127.0.0.1".equals(host) && !"[::1]".equals(host)) {
+        throw new IllegalArgumentException("plugin.attachment-gcs.endpoint must be loopback");
+      }
+    }
+    base =
+        (endpoint == null ? "https://storage.googleapis.com" : endpoint)
+            + "/storage/v1/b/"
+            + bucket
+            + "/o";
+    credentials =
+        endpoint == null
+            ? GoogleCredentials.getApplicationDefault()
+                .createScoped("https://www.googleapis.com/auth/devstorage.read_write")
+            : null;
+  }
+
+  GcsStorage(String endpoint, String bucket) {
+    this.bucket = bucket;
+    this.base = endpoint + "/storage/v1/b/" + bucket + "/o";
+    this.credentials = null;
   }
 
   private static String key(Project.NameKey project, Change.Id changeId, String id) {
@@ -74,38 +85,22 @@ public class GcsStorage implements AttachmentStorage {
   }
 
   @Override
-  public synchronized String upload(Project.NameKey project, Change.Id changeId, byte[] bytes,
-      int maxImages) throws IOException, BadRequestException {
-    String id;
-    try {
-      var digest = MessageDigest.getInstance("SHA-1");
-      digest.update(("blob " + bytes.length + "\0").getBytes(StandardCharsets.UTF_8));
-      id = HexFormat.of().formatHex(digest.digest(bytes));
-    } catch (NoSuchAlgorithmException e) {
-      throw new IOException(e);
-    }
-    String prefix = key(project, changeId, "");
-    var list = send(request(base + "?prefix=" + encode(prefix)).GET().build(),
-        HttpResponse.BodyHandlers.ofString());
-    if (list.statusCode() != 200) throw new IOException("GCS list failed: " + list.statusCode());
-    var listing = JsonParser.parseString(list.body()).getAsJsonObject();
-    JsonArray objects = listing.has("items") ? listing.getAsJsonArray("items") : new JsonArray();
-    String objectKey = key(project, changeId, id);
-    for (var object : objects) {
-      if (object.getAsJsonObject().get("name").getAsString().equals(objectKey)) return id;
-    }
-    if (objects.size() >= maxImages) {
-      throw new BadRequestException("Too many attachments on this change");
-    }
-    String url = base.replace("/storage/v1/", "/upload/storage/v1/")
-        + "?uploadType=media&name=" + encode(objectKey);
-    var result = send(request(url).header("Content-Type", "application/octet-stream")
-        .POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build(),
-        HttpResponse.BodyHandlers.discarding());
+  public void write(Project.NameKey project, Change.Id changeId, String id, byte[] bytes)
+      throws IOException {
+    String url =
+        base.replace("/storage/v1/", "/upload/storage/v1/")
+            + "?uploadType=media&name="
+            + encode(key(project, changeId, id));
+    var result =
+        send(
+            request(url)
+                .header("Content-Type", "application/octet-stream")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(bytes))
+                .build(),
+            HttpResponse.BodyHandlers.discarding());
     if (result.statusCode() / 100 != 2) {
       throw new IOException("GCS upload failed: " + result.statusCode());
     }
-    return id;
   }
 
   @Override
@@ -119,8 +114,8 @@ public class GcsStorage implements AttachmentStorage {
     }
     long size = JsonParser.parseString(metadata.body()).getAsJsonObject().get("size").getAsLong();
     if (size > maxSize) throw new ResourceNotFoundException("Attachment not found");
-    var response = send(request(url + "?alt=media").GET().build(),
-        HttpResponse.BodyHandlers.ofInputStream());
+    var response =
+        send(request(url + "?alt=media").GET().build(), HttpResponse.BodyHandlers.ofInputStream());
     try (var body = response.body()) {
       if (response.statusCode() == 404) throw new ResourceNotFoundException("Attachment not found");
       if (response.statusCode() != 200) {
@@ -129,6 +124,17 @@ public class GcsStorage implements AttachmentStorage {
       byte[] bytes = body.readNBytes(maxSize + 1);
       if (bytes.length > maxSize) throw new ResourceNotFoundException("Attachment not found");
       return bytes;
+    }
+  }
+
+  @Override
+  public void delete(Project.NameKey project, Change.Id changeId, String id) throws IOException {
+    var result =
+        send(
+            request(base + "/" + encode(key(project, changeId, id))).DELETE().build(),
+            HttpResponse.BodyHandlers.discarding());
+    if (result.statusCode() / 100 != 2 && result.statusCode() != 404) {
+      throw new IOException("GCS image deletion failed: " + result.statusCode());
     }
   }
 }

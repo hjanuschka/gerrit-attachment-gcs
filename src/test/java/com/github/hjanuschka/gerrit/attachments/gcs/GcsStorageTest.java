@@ -15,7 +15,7 @@ import org.junit.Test;
 
 public class GcsStorageTest {
   @Test
-  public void writeReadDeleteWithLocalgcp() throws Exception {
+  public void writeReadDeleteWithConfiguredBucket() throws Exception {
     String endpoint = System.getenv("ATTACHMENT_GCS_TEST_ENDPOINT");
     String bucket = System.getenv("ATTACHMENT_GCS_TEST_BUCKET");
     assumeTrue(endpoint != null && bucket != null);

@@ -1,38 +1,45 @@
-# GCS attachment storage for Gerrit
+# Google Cloud Storage attachment storage for Gerrit
 
-Example `AttachmentStorage` plugin for [Gerrit image attachments](https://issues.gerritcodereview.com/issues/590940687). Gerrit checks the change ACL, validates image uploads, and serves the images; this plugin stores their bytes in a Cloud Storage bucket under `<project>/<change-number>/<git-blob-sha1>`. For Cloud Storage it uses application default credentials and the JSON API. Setting `endpoint` switches to unauthenticated emulator mode for local tests only.
+`AttachmentStorage` plugin for [Gerrit image attachments](https://issues.gerritcodereview.com/issues/590940687). Gerrit checks change visibility, validates uploads, and serves images; this plugin stores the bytes in a private Cloud Storage bucket under `<project>/<change-number>/<git-blob-sha1>`. It uses [application default credentials](https://cloud.google.com/docs/authentication/application-default-credentials) and the Cloud Storage JSON API.
 
-Gerrit keeps the 20-image quota in a shared Git ref and uses compare-and-swap to coordinate uploads across nodes. Gerrit removes image bytes after 30 days when no published comment, change message, or saved draft references them. Use a Gerrit WAR containing the corresponding updated `AttachmentStorage` API, not the earlier PS2 interface. Backend migration remains an administrator operation: do not switch an existing site to this plugin before moving its stored image bytes. This sample has been tested with a local Cloud Storage emulator, not Google Cloud Storage.
+Gerrit enforces the 20-image-per-change quota in a shared Git ref and deletes unreferenced uploads after 30 days. Use a Gerrit WAR containing the revised [`AttachmentStorage` API in CL 660383 PS3](https://gerrit-review.googlesource.com/c/gerrit/+/660383/3).
 
 ## Build and install
 
-Requires Java 21+, Maven, and a locally built Gerrit WAR containing the updated (currently local) `AttachmentStorage` API from [CL 660383](https://gerrit-review.googlesource.com/c/gerrit/+/660383). The script extracts the three Gerrit API JARs from that WAR into ignored `.build-libs/`; it does not commit Gerrit binaries.
+Requires Java 21+, Maven, and a built Gerrit checkout at CL 660383 PS3 or newer. The build script extracts the Gerrit API JARs from that checkout's WAR into ignored `.build-libs/`.
 
 ```sh
 ./build.sh /path/to/gerrit-checkout
 cp target/attachment-gcs-0.1.0-SNAPSHOT.jar /path/to/site/plugins/attachment-gcs.jar
 ```
 
-Configure the site in `etc/gerrit.config` and restart Gerrit:
+## Configure Google Cloud Storage
+
+Create a globally unique, private bucket and a service account (replace the example project and bucket):
+
+```sh
+PROJECT_ID=my-gcp-project
+BUCKET=my-company-gerrit-images
+gcloud storage buckets create "gs://$BUCKET" \
+  --project="$PROJECT_ID" --location=us-central1 \
+  --uniform-bucket-level-access
+gcloud iam service-accounts create gerrit-attachments --project="$PROJECT_ID"
+gcloud storage buckets add-iam-policy-binding "gs://$BUCKET" \
+  --member="serviceAccount:gerrit-attachments@${PROJECT_ID}.iam.gserviceaccount.com" \
+  --role=roles/storage.objectUser
+```
+
+Run Gerrit with that service account on Google Cloud, or use workload identity federation if Gerrit runs elsewhere. The plugin obtains its credentials via ADC. If you must use a service account key, set `GOOGLE_APPLICATION_CREDENTIALS` in Gerrit's service environment to the restricted key file; do not put credentials in `gerrit.config`.
+
+Set `etc/gerrit.config` and restart Gerrit:
 
 ```ini
 [attachments]
   enabled = true
 [plugin "attachment-gcs"]
-  bucket = my-private-attachments
-  # Optional for the localgcp emulator only; disables OAuth:
-  # endpoint = http://127.0.0.1:19443
+  bucket = my-company-gerrit-images
 ```
 
-Without `endpoint`, credentials come from [Google application default credentials](https://cloud.google.com/docs/authentication/application-default-credentials); grant the identity access to the private bucket. Never expose the bucket publicly: Gerrit, not GCS, controls download access.
-
-To exercise byte-accurate write/read and idempotent deletion against an existing localgcp bucket:
-
-```sh
-ATTACHMENT_GCS_TEST_ENDPOINT=http://127.0.0.1:19443 \
-ATTACHMENT_GCS_TEST_BUCKET=gerrit-attachment-gcs-demo ./build.sh /path/to/gerrit-checkout
-```
-
-Only one `AttachmentStorage` plugin should be enabled at a time. Switching from Git or another backend without migrating existing bytes breaks previously posted image URLs. This example was exercised with Gerrit REST upload/download against [localgcp v0.6.0](https://github.com/slokam-ai/localgcp). Its emulator rejected the official Java Cloud Storage SDK's multipart uploads and returned relative resumable-upload URLs, so this sample uses JSON API media uploads. It has not been tested against Google Cloud Storage.
+Keep the bucket private: Gerrit, not Cloud Storage, controls download access. Enable only one `AttachmentStorage` plugin at a time. If the site already has images in Git or another backend, migrate their bytes before switching or existing image URLs will break. Access requires shared atomic Git ref updates across Gerrit writers. Live Google Cloud Storage deployment has not been verified yet.
 
 Apache-2.0 licensed. No release binaries are published.

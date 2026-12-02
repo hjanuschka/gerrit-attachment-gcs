@@ -1,12 +1,12 @@
 # Google Cloud Storage attachment storage for Gerrit
 
-`AttachmentStorage` plugin for [Gerrit change attachments](https://issues.gerritcodereview.com/issues/590940687). Gerrit checks change visibility and validates uploads; this plugin stores bytes and their content type in a private Cloud Storage bucket under `<project>/<change-number>/<git-blob-sha1>`. The backend accepts non-image files as well, but Gerrit's current upload REST API accepts only images. It uses [application default credentials](https://cloud.google.com/docs/authentication/application-default-credentials) and the Cloud Storage JSON API.
+`AttachmentStorage` plugin for [Gerrit change attachments](https://issues.gerritcodereview.com/issues/590940687). Gerrit checks change visibility and validates uploads; this plugin stores bytes and their content type in a private Cloud Storage bucket under `<project>/<change-number>/<git-blob-sha1>`. The backend accepts non-image files as well. Gerrit accepts only images by default, but sites can allow additional types with `attachments.allowedType`; non-images are downloaded as attachments from Gerrit. It uses [application default credentials](https://cloud.google.com/docs/authentication/application-default-credentials) and the Cloud Storage JSON API.
 
-Gerrit enforces the 20-attachment-per-change quota in a shared Git ref and deletes unreferenced uploads after 30 days. Use a Gerrit WAR containing the [`AttachmentStorage` API in CL 660383 PS7](https://gerrit-review.googlesource.com/c/gerrit/+/660383/7).
+Gerrit enforces the 20-attachment-per-change quota in a shared Git ref and deletes unreferenced uploads after 30 days. Use a Gerrit WAR containing the [`AttachmentStorage` API in CL 660383 PS8](https://gerrit-review.googlesource.com/c/gerrit/+/660383/8).
 
 ## Build and install
 
-Requires Java 21+, Maven, and a built Gerrit checkout at CL 660383 PS7 or newer. The build script extracts the Gerrit API JARs from that checkout's WAR into ignored `.build-libs/`.
+Requires Java 21+, Maven, and a built Gerrit checkout at CL 660383 PS8 or newer. The build script extracts the Gerrit API JARs from that checkout's WAR into ignored `.build-libs/`.
 
 ```sh
 ./build.sh /path/to/gerrit-checkout
@@ -50,7 +50,7 @@ By default Gerrit checks the change ACL and streams each image from its private 
   publicBaseUrl = https://storage.googleapis.com/my-company-gerrit-images
 ```
 
-The stable `/changes/.../attachments/...` URL still checks change access before returning a redirect, but **Cloud Storage does not check the change ACL**. Anyone who knows an object URL can fetch that image, including images from private changes. Only enable this for sites where that exposure is acceptable. The bucket must allow anonymous reads, or use an HTTPS CDN that can serve the objects without Gerrit. For a dedicated public-read bucket, grant the bucket-level object viewer role to `allUsers`:
+The stable `/changes/.../attachments/...` URL still checks change access before returning a redirect, but **Cloud Storage does not check the change ACL**. Anyone who knows an object URL can fetch any attachment in the public bucket, including non-images and files on private changes. Gerrit never redirects non-image downloads, but the public bucket still exposes their bytes. Only enable this for sites where that exposure is acceptable. The bucket must allow anonymous reads, or use an HTTPS CDN that can serve the objects without Gerrit. For a dedicated public-read bucket, grant the bucket-level object viewer role to `allUsers`:
 
 ```sh
 gcloud storage buckets add-iam-policy-binding "gs://$BUCKET" \

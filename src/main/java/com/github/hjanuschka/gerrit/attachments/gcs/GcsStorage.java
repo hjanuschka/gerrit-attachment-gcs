@@ -150,7 +150,7 @@ public class GcsStorage implements AttachmentStorage {
     try (var body = response.body()) {
       if (response.statusCode() == 404) throw new ResourceNotFoundException("Attachment not found");
       if (response.statusCode() != 200) {
-        throw new IOException("GCS image read failed: " + response.statusCode());
+        throw new IOException("GCS attachment read failed: " + response.statusCode());
       }
       byte[] bytes = body.readNBytes(maxSize + 1);
       if (bytes.length > maxSize) throw new ResourceNotFoundException("Attachment not found");

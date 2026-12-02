@@ -57,7 +57,7 @@ gcloud storage buckets add-iam-policy-binding "gs://$BUCKET" \
   --member=allUsers --role=roles/storage.objectViewer
 ```
 
-To skip the Gerrit redirect for **new comments**, enable direct URLs in uploads and allowlist the storage origin in `etc/gerrit.config`:
+To skip the Gerrit redirect for **new comments**, enable direct URLs in uploads and allowlist the storage URL in `etc/gerrit.config`:
 
 ```ini
 [attachments]
@@ -65,7 +65,7 @@ To skip the Gerrit redirect for **new comments**, enable direct URLs in uploads 
   insertDirectUrls = true
 [change]
   allowMarkdownImagesInComments = true
-  allowedImageOrigins = https://storage.googleapis.com
+  additionalAllowedImageUrls = https://storage.googleapis.com/my-company-gerrit-images
 ```
 
 The editor then stores the public Cloud Storage URL in the comment itself; the browser loads it without requesting Gerrit. Existing comments with `/changes/.../attachments/...` URLs still use Gerrit's redirect. Changing the bucket or CDN hostname requires keeping old public URLs working or updating those comments.

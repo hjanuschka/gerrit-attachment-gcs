@@ -2,11 +2,11 @@
 
 `AttachmentStorage` plugin for [Gerrit image attachments](https://issues.gerritcodereview.com/issues/590940687). Gerrit checks change visibility, validates uploads, and serves images; this plugin stores the bytes in a private Cloud Storage bucket under `<project>/<change-number>/<git-blob-sha1>`. It uses [application default credentials](https://cloud.google.com/docs/authentication/application-default-credentials) and the Cloud Storage JSON API.
 
-Gerrit enforces the 20-image-per-change quota in a shared Git ref and deletes unreferenced uploads after 30 days. Use a Gerrit WAR containing the revised [`AttachmentStorage` API in CL 660383 PS3](https://gerrit-review.googlesource.com/c/gerrit/+/660383/3).
+Gerrit enforces the 20-image-per-change quota in a shared Git ref and deletes unreferenced uploads after 30 days. Use a Gerrit WAR containing the [`AttachmentStorage` API in CL 660383 PS4](https://gerrit-review.googlesource.com/c/gerrit/+/660383/4).
 
 ## Build and install
 
-Requires Java 21+, Maven, and a built Gerrit checkout at CL 660383 PS3 or newer. The build script extracts the Gerrit API JARs from that checkout's WAR into ignored `.build-libs/`.
+Requires Java 21+, Maven, and a built Gerrit checkout at CL 660383 PS4 or newer. The build script extracts the Gerrit API JARs from that checkout's WAR into ignored `.build-libs/`.
 
 ```sh
 ./build.sh /path/to/gerrit-checkout
@@ -40,6 +40,36 @@ Set `etc/gerrit.config` and restart Gerrit:
   bucket = my-company-gerrit-images
 ```
 
-Keep the bucket private: Gerrit, not Cloud Storage, controls download access. Enable only one `AttachmentStorage` plugin at a time. If the site already has images in Git or another backend, migrate their bytes before switching or existing image URLs will break. Access requires shared atomic Git ref updates across Gerrit writers. Live Google Cloud Storage deployment has not been verified yet.
+## Optional direct serving
+
+By default Gerrit checks the change ACL and streams each image from its private Cloud Storage bucket. To keep image bytes off the Gerrit HTTP server, set `publicBaseUrl` to the HTTPS origin (and optional path prefix) that serves the same bucket objects:
+
+```ini
+[plugin "attachment-gcs"]
+  bucket = my-company-gerrit-images
+  publicBaseUrl = https://storage.googleapis.com/my-company-gerrit-images
+```
+
+The stable `/changes/.../attachments/...` URL still checks change access before returning a redirect, but **Cloud Storage does not check the change ACL**. Anyone who knows an object URL can fetch that image, including images from private changes. Only enable this for sites where that exposure is acceptable. The bucket must allow anonymous reads, or use an HTTPS CDN that can serve the objects without Gerrit. For a dedicated public-read bucket, grant the bucket-level object viewer role to `allUsers`:
+
+```sh
+gcloud storage buckets add-iam-policy-binding "gs://$BUCKET" \
+  --member=allUsers --role=roles/storage.objectViewer
+```
+
+To skip the Gerrit redirect for **new comments**, enable direct URLs in uploads and allowlist the storage origin in `etc/gerrit.config`:
+
+```ini
+[attachments]
+  enabled = true
+  insertDirectUrls = true
+[change]
+  allowMarkdownImagesInComments = true
+  allowedImageOrigins = https://storage.googleapis.com
+```
+
+The editor then stores the public Cloud Storage URL in the comment itself; the browser loads it without requesting Gerrit. Existing comments with `/changes/.../attachments/...` URLs still use Gerrit's redirect. Changing the bucket or CDN hostname requires keeping old public URLs working or updating those comments.
+
+This requires Public Access Prevention to permit public IAM grants. Keep direct serving disabled and the bucket private unless explicitly accepting public image access. Enable only one `AttachmentStorage` plugin at a time. If the site already has images in Git or another backend, migrate their bytes before switching or existing image URLs will break. Access requires shared atomic Git ref updates across Gerrit writers. Live Google Cloud Storage deployment has not been verified yet.
 
 Apache-2.0 licensed. No release binaries are published.

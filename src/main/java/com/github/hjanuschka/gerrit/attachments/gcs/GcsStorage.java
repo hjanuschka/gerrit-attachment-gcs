@@ -18,12 +18,16 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Optional;
+import java.util.stream.Collectors;
 
 public class GcsStorage implements AttachmentStorage {
   private final HttpClient http = HttpClient.newHttpClient();
   private final String base;
   private final String bucket;
   private final GoogleCredentials credentials;
+  private final String publicBaseUrl;
 
   @Inject
   public GcsStorage(PluginConfigFactory configFactory) throws IOException {
@@ -32,6 +36,7 @@ public class GcsStorage implements AttachmentStorage {
     if (bucket == null || bucket.isBlank()) {
       throw new IllegalArgumentException("plugin.attachment-gcs.bucket is required");
     }
+    publicBaseUrl = publicBaseUrl(config.getString("publicBaseUrl"));
     String endpoint = config.getString("endpoint");
     if (endpoint != null) {
       var host = URI.create(endpoint).getHost();
@@ -52,9 +57,28 @@ public class GcsStorage implements AttachmentStorage {
   }
 
   GcsStorage(String endpoint, String bucket) {
+    this(endpoint, bucket, null);
+  }
+
+  GcsStorage(String endpoint, String bucket, String publicBaseUrl) {
     this.bucket = bucket;
     this.base = endpoint + "/storage/v1/b/" + bucket + "/o";
     this.credentials = null;
+    this.publicBaseUrl = publicBaseUrl(publicBaseUrl);
+  }
+
+  private static String publicBaseUrl(String value) {
+    if (value == null) return null;
+    URI uri = URI.create(value);
+    if (!"https".equals(uri.getScheme())
+        || uri.getHost() == null
+        || uri.getUserInfo() != null
+        || uri.getQuery() != null
+        || uri.getFragment() != null) {
+      throw new IllegalArgumentException(
+          "plugin.attachment-gcs.publicBaseUrl must be an HTTPS URL");
+    }
+    return value.replaceAll("/+$", "");
   }
 
   private static String key(Project.NameKey project, Change.Id changeId, String id) {
@@ -63,6 +87,12 @@ public class GcsStorage implements AttachmentStorage {
 
   private static String encode(String value) {
     return URLEncoder.encode(value, StandardCharsets.UTF_8);
+  }
+
+  private static String encodePath(String key) {
+    return Arrays.stream(key.split("/", -1))
+        .map(part -> encode(part).replace("+", "%20"))
+        .collect(Collectors.joining("/"));
   }
 
   private HttpRequest.Builder request(String url) throws IOException {
@@ -85,7 +115,8 @@ public class GcsStorage implements AttachmentStorage {
   }
 
   @Override
-  public void write(Project.NameKey project, Change.Id changeId, String id, byte[] bytes)
+  public void write(
+      Project.NameKey project, Change.Id changeId, String id, byte[] bytes, String contentType)
       throws IOException {
     String url =
         base.replace("/storage/v1/", "/upload/storage/v1/")
@@ -94,7 +125,7 @@ public class GcsStorage implements AttachmentStorage {
     var result =
         send(
             request(url)
-                .header("Content-Type", "application/octet-stream")
+                .header("Content-Type", contentType)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(bytes))
                 .build(),
             HttpResponse.BodyHandlers.discarding());
@@ -125,6 +156,13 @@ public class GcsStorage implements AttachmentStorage {
       if (bytes.length > maxSize) throw new ResourceNotFoundException("Attachment not found");
       return bytes;
     }
+  }
+
+  @Override
+  public Optional<String> directReadUrl(Project.NameKey project, Change.Id changeId, String id) {
+    return publicBaseUrl == null
+        ? Optional.empty()
+        : Optional.of(publicBaseUrl + "/" + encodePath(key(project, changeId, id)));
   }
 
   @Override
